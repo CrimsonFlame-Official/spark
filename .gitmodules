@@ -1,0 +1,6 @@
+[submodule "third_party/ignite"]
+	path = third_party/ignite
+	url = https://github.com/CrimsonFlame-Official/ignite.git
+[submodule "third_party/charcoal1"]
+	path = third_party/charcoal1
+	url = https://github.com/CrimsonFlame-Official/charcoal1.git
