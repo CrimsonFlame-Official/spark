@@ -28,6 +28,15 @@ public:
     // the event loop until all timers/microtasks are done.
     void run_script(const std::string& js);
 
+    // Finds every inline <script> in the loaded page, concatenates their
+    // text, and runs it as one script. The event-loop pump is capped so a
+    // pathological page can't hang the UI. A failing page script never
+    // throws: the page still renders.
+    void run_page_scripts(int max_pump_iters = 10000);
+
+    // The page's <title> text, or "" when the page has none.
+    std::string page_title() const;
+
     // Re-runs Ignite reflow + paint; clears the DOM dirty flag.
     const std::vector<ignite::PaintCommand>& render();
 
@@ -38,8 +47,11 @@ public:
     void set_viewport_width(double w) { viewport_w_ = w; }
 
 private:
-    void pump();
+    void pump(int max_iterations);
+    void run_script_impl(const std::string& js, int max_pump_iters);
     void collect_style_text(const std::shared_ptr<ignite::Node>& node, std::string& out);
+    void collect_script_text(const std::shared_ptr<ignite::Node>& node, std::string& out);
+    bool find_title_text(const std::shared_ptr<ignite::Node>& node, std::string& out) const;
 
     DOMBindings bindings_;
     EventLoop loop_;

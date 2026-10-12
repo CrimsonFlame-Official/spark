@@ -40,6 +40,10 @@ void SparkRuntime::load_html(const std::string& html) {
 }
 
 void SparkRuntime::run_script(const std::string& js) {
+    run_script_impl(js, -1);
+}
+
+void SparkRuntime::run_script_impl(const std::string& js, int max_pump_iters) {
     charcoal1::Lexer lexer(js);
     charcoal1::Parser parser(lexer.tokenize_all());
     auto ast = parser.parse_program();
@@ -53,13 +57,76 @@ void SparkRuntime::run_script(const std::string& js) {
 
     vm_->run();
     if (bindings_.dirty()) render();
-    pump();
+    pump(max_pump_iters);
 }
 
-void SparkRuntime::pump() {
+void SparkRuntime::collect_script_text(const std::shared_ptr<ignite::Node>& node,
+                                       std::string& out) {
+    if (node->type() == ignite::NodeType::Element) {
+        auto* el = static_cast<ignite::ElementNode*>(node.get());
+        // Inline scripts only; external src= scripts are not fetched.
+        if (el->tag_name() == "script" && !el->has_attribute("src")) {
+            for (auto& c : node->children()) {
+                if (c->type() == ignite::NodeType::Text)
+                    out += static_cast<ignite::TextNode*>(c.get())->content();
+            }
+            out += "\n";
+        }
+    }
+    for (auto& c : node->children()) collect_script_text(c, out);
+}
+
+void SparkRuntime::run_page_scripts(int max_pump_iters) {
+    if (!document_) return;
+    std::string js;
+    collect_script_text(document_, js);
+    if (js.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    try {
+        run_script_impl(js, max_pump_iters);
+    } catch (...) {
+        // A bad page script must not take down the page render.
+    }
+}
+
+bool SparkRuntime::find_title_text(const std::shared_ptr<ignite::Node>& node,
+                                   std::string& out) const {
+    if (node->type() == ignite::NodeType::Element) {
+        auto* el = static_cast<ignite::ElementNode*>(node.get());
+        if (el->tag_name() == "title") {
+            for (auto& c : node->children()) {
+                if (c->type() == ignite::NodeType::Text)
+                    out += static_cast<ignite::TextNode*>(c.get())->content();
+            }
+            return true;
+        }
+    }
+    for (auto& c : node->children()) {
+        if (find_title_text(c, out)) return true;
+    }
+    return false;
+}
+
+std::string SparkRuntime::page_title() const {
+    std::string title;
+    if (document_) find_title_text(document_, title);
+    // Trim surrounding whitespace/newlines.
+    size_t b = title.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = title.find_last_not_of(" \t\r\n");
+    return title.substr(b, e - b + 1);
+}
+
+void SparkRuntime::pump(int max_iterations) {
     // Unified event loop turn: macrotasks -> microtasks -> reflow/repaint.
-    while (loop_.pump_once()) {
-        if (bindings_.dirty()) render();
+    // max_iterations < 0 means unbounded (previous behavior).
+    if (max_iterations < 0) {
+        while (loop_.pump_once()) {
+            if (bindings_.dirty()) render();
+        }
+    } else {
+        for (int i = 0; i < max_iterations && loop_.pump_once(); ++i) {
+            if (bindings_.dirty()) render();
+        }
     }
     if (bindings_.dirty()) render();
 }

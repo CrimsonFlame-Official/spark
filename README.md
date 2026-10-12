@@ -60,8 +60,10 @@ showing the JS-driven reflow actually changing the rendered output.
 - [x] Host object bridge (flat native functions)
 - [x] setTimeout / queueMicrotask with virtual clock
 - [x] Dirty-flag reflow + repaint
+- [x] Network stack (WinINet HTTP/HTTPS fetch on Windows)
+- [x] Real paint backend (GDI raster on Windows)
+- [x] Window/input event plumbing (Win32 message loop, address bar, scrolling)
 - [ ] Property accessors (`element.innerHTML`) via accessor descriptors
 - [ ] Method-call syntax on host objects
-- [ ] Network stack (fetch / XHR)
-- [ ] Real paint backend (raster / GPU surface)
-- [ ] Window/input event plumbing
+- [ ] Clickable links / form submission
+- [ ] External script fetching
