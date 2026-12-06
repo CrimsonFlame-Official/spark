@@ -14,11 +14,12 @@ namespace {
 // Google and other big sites gate on the User-Agent: an unknown UA gets the
 // "update your browser" page. Spark sends its own identity plus every major
 // engine token (AppleWebKit, Chromium, Gecko, Safari) so sites serve their
-// real pages instead of the unsupported-browser fallback.
+// real pages instead of the unsupported-browser fallback — and, like the
+// others list their engines, Spark lists its own: Ignite and Charcoal1.
 const char* kUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Chromium/120.0.0.0 Gecko/20100101 "
-    "Safari/537.36 Spark/0.2.0";
+    "Safari/537.36 Spark/0.2.0 Ignite/0.1.0 Charcoal1/0.1.0";
 
 const DWORD kConnectTimeoutMs = 15000;
 const DWORD kReceiveTimeoutMs = 30000;
