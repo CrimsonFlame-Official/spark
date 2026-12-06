@@ -45,6 +45,10 @@ public:
     DOMBindings& bindings() { return bindings_; }
 
     void set_viewport_width(double w) { viewport_w_ = w; }
+    void set_viewport_size(double w, double h) {
+        viewport_w_ = w;
+        viewport_h_ = h;
+    }
 
 private:
     void pump(int max_iterations);
@@ -60,6 +64,7 @@ private:
     std::shared_ptr<ignite::LayoutNode> layout_root_;
     std::vector<ignite::PaintCommand> last_paint_;
     double viewport_w_ = 1024.0;
+    double viewport_h_ = 600.0;
 
     // The program/VM outlive run_script() so timer callbacks can invoke
     // script functions during pump().

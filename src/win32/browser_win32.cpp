@@ -257,7 +257,8 @@ void scroll_by(BrowserState* st, int delta) {
 // failures degrade to an error page so the window never vanishes.
 void render_body(BrowserState* st, const std::string& html) {
     try {
-        st->runtime.set_viewport_width(std::max(50.0, (double)st->page_cx));
+        st->runtime.set_viewport_size(std::max(50.0, (double)st->page_cx),
+                                      std::max(50.0, (double)st->page_cy));
         st->runtime.load_html(html);
         st->runtime.run_page_scripts(10000);
         st->page_loaded = true;
@@ -393,8 +394,11 @@ void paint_page(BrowserState* st, HDC hdc) {
                 SetTextColor(hdc, parse_css_color(cmd.color, RGB(0, 0, 0)));
                 std::wstring t = utf8_to_wide(cmd.text);
                 RECT r = {x, y, x + w, y + h};
-                DrawTextW(hdc, t.c_str(), (int)t.size(), &r,
-                          DT_LEFT | DT_TOP | DT_NOPREFIX);
+                DWORD fmt = DT_TOP | DT_NOPREFIX | DT_WORDBREAK;
+                if (cmd.text_align == "center") fmt |= DT_CENTER;
+                else if (cmd.text_align == "right") fmt |= DT_RIGHT;
+                else fmt |= DT_LEFT;
+                DrawTextW(hdc, t.c_str(), (int)t.size(), &r, fmt);
                 break;
             }
             case ignite::PaintCmdType::DrawBorder: {
@@ -492,7 +496,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->page_cy = h - kToolbarH;
             if (st->page_loaded) {
                 try {
-                    st->runtime.set_viewport_width(std::max(50.0, (double)w));
+                    st->runtime.set_viewport_size(std::max(50.0, (double)w),
+                                                  std::max(50.0, (double)(h - kToolbarH)));
                     st->runtime.render();
                 } catch (...) {
                 }

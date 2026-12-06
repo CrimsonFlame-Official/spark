@@ -133,7 +133,7 @@ void SparkRuntime::pump(int max_iterations) {
 
 const std::vector<ignite::PaintCommand>& SparkRuntime::render() {
     layout_root_ = ignite::build_layout_tree(document_, rules_);
-    ignite::reflow(layout_root_, viewport_w_);
+    ignite::reflow(layout_root_, viewport_w_, viewport_h_);
     last_paint_ = ignite::paint(layout_root_);
     bindings_.clear_dirty();
     return last_paint_;
