@@ -19,7 +19,7 @@ namespace {
 const char* kUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Chromium/120.0.0.0 Gecko/20100101 "
-    "Safari/537.36 Spark/0.2.0 Ignite/0.1.0 Charcoal1/0.1.0";
+    "Safari/537.36 Spark/0.3.0 Ignite/0.1.0 Charcoal1/0.1.0";
 
 const DWORD kConnectTimeoutMs = 15000;
 const DWORD kReceiveTimeoutMs = 30000;
