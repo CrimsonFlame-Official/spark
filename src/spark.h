@@ -44,6 +44,40 @@ public:
     std::string dom_debug() const;
     DOMBindings& bindings() { return bindings_; }
 
+    // Form interaction (for the browser UI): what input/button is at a
+    // point in layout coordinates (x relative to the page, y absolute).
+    struct HitResult {
+        bool found = false;
+        std::shared_ptr<ignite::Node> element; // the <input> or <button>
+        std::string kind;  // "text" (text-like input), "submit", "button"
+        std::string input_type;
+        std::string input_name;
+        std::string input_value;
+    };
+    HitResult hit_test(double x, double y) const;
+
+    // The border-box rect of a DOM element in the current layout
+    // (x relative to the page, y absolute). False when the element is not
+    // laid out (e.g. after a navigation).
+    bool element_rect(const std::shared_ptr<ignite::Node>& el, double& x,
+                      double& y, double& w, double& h) const;
+
+    // Sets an <input>'s value attribute and re-renders the page.
+    void set_input_value(const std::shared_ptr<ignite::Node>& el,
+                         const std::string& value);
+
+    // The enclosing form of an element (walk up the DOM): its raw action,
+    // method, and every submittable name=value field (hidden inputs,
+    // text inputs, the clicked submit when named). The browser resolves
+    // the action against the page URL and builds the GET target.
+    struct FormData {
+        bool has_form = false;
+        std::string action;
+        std::string method; // "get" (default) or "post"
+        std::vector<std::pair<std::string, std::string>> fields;
+    };
+    FormData form_data(const std::shared_ptr<ignite::Node>& el) const;
+
     void set_viewport_width(double w) { viewport_w_ = w; }
     void set_viewport_size(double w, double h) {
         viewport_w_ = w;

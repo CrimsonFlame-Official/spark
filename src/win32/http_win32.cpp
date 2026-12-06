@@ -19,7 +19,7 @@ namespace {
 const char* kUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Chromium/120.0.0.0 Gecko/20100101 "
-    "Safari/537.36 Spark/0.3.0 Ignite/0.1.0 Charcoal1/0.1.0";
+    "Safari/537.36 Spark/0.5.0 Ignite/0.1.0 Charcoal1/1.1";
 
 const DWORD kConnectTimeoutMs = 15000;
 const DWORD kReceiveTimeoutMs = 30000;
@@ -43,9 +43,9 @@ bool has_scheme(const std::string& url, const char* scheme) {
     return true;
 }
 
-} // namespace
-
-FetchResult fetch_url(const std::string& url) {
+// Shared fetch core. When page_only is true, non-page content types are
+// rejected (the page fetcher); otherwise any bytes are accepted (images).
+FetchResult fetch_impl(const std::string& url, bool page_only) {
     FetchResult r;
     r.final_url = url;
     try {
@@ -86,20 +86,22 @@ FetchResult fetch_url(const std::string& url) {
             return r;
         }
 
-        char ctype[256] = {0};
-        DWORD ctype_len = sizeof(ctype);
-        if (HttpQueryInfoA(req, HTTP_QUERY_CONTENT_TYPE, ctype, &ctype_len, nullptr)) {
-            std::string ct(ctype);
-            std::transform(ct.begin(), ct.end(), ct.begin(),
-                           [](unsigned char c) { return std::tolower(c); });
-            bool page_like = ct.find("html") != std::string::npos ||
-                             ct.find("text") != std::string::npos ||
-                             ct.find("xml") != std::string::npos;
-            if (!page_like) {
-                r.error = "Spark can't display that kind of file (" + std::string(ctype) + ").";
-                InternetCloseHandle(req);
-                InternetCloseHandle(session);
-                return r;
+        if (page_only) {
+            char ctype[256] = {0};
+            DWORD ctype_len = sizeof(ctype);
+            if (HttpQueryInfoA(req, HTTP_QUERY_CONTENT_TYPE, ctype, &ctype_len, nullptr)) {
+                std::string ct(ctype);
+                std::transform(ct.begin(), ct.end(), ct.begin(),
+                               [](unsigned char c) { return std::tolower(c); });
+                bool page_like = ct.find("html") != std::string::npos ||
+                                 ct.find("text") != std::string::npos ||
+                                 ct.find("xml") != std::string::npos;
+                if (!page_like) {
+                    r.error = "Spark can't display that kind of file (" + std::string(ctype) + ").";
+                    InternetCloseHandle(req);
+                    InternetCloseHandle(session);
+                    return r;
+                }
             }
         }
 
@@ -128,6 +130,40 @@ FetchResult fetch_url(const std::string& url) {
         r.error = "Something went wrong while fetching that page.";
         return r;
     }
+}
+
+} // namespace
+
+FetchResult fetch_url(const std::string& url) {
+    return fetch_impl(url, true);
+}
+
+FetchResult fetch_bytes(const std::string& url) {
+    return fetch_impl(url, false);
+}
+
+std::string resolve_url(const std::string& base, const std::string& rel) {
+    if (rel.empty()) return base;
+    if (rel.find("://") != std::string::npos) return rel; // already absolute
+    if (rel.rfind("data:", 0) == 0) return rel;             // data: URLs
+    size_t scheme_end = base.find("://");
+    std::string scheme = scheme_end == std::string::npos ? "https"
+                                                          : base.substr(0, scheme_end);
+    std::string rest = scheme_end == std::string::npos
+                           ? base
+                           : base.substr(scheme_end + 3);
+    size_t host_end = rest.find('/');
+    std::string host = host_end == std::string::npos ? rest : rest.substr(0, host_end);
+    if (rel.rfind("//", 0) == 0) return scheme + ":" + rel;
+    if (!rel.empty() && rel[0] == '/') return scheme + "://" + host + rel;
+    // Relative to the base directory (strip the base's last path segment,
+    // and any query/fragment).
+    std::string path = host_end == std::string::npos ? "/" : rest.substr(host_end);
+    size_t q = path.find_first_of("?#");
+    if (q != std::string::npos) path = path.substr(0, q);
+    size_t slash = path.rfind('/');
+    std::string dir = slash == std::string::npos ? "/" : path.substr(0, slash + 1);
+    return scheme + "://" + host + dir + rel;
 }
 
 } // namespace spark

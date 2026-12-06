@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(spark VERSION 0.3.0 LANGUAGES CXX)
+project(spark VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +22,7 @@ if(WIN32)
         src/win32/http_win32.cpp
     )
     target_include_directories(spark PRIVATE src/win32)
-    target_link_libraries(spark PRIVATE spark_lib wininet)
+    target_link_libraries(spark PRIVATE spark_lib wininet gdiplus)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Zig's clang driver picks the GUI CRT startup for -mwindows but
         # leaves the PE subsystem field as console; force it explicitly.

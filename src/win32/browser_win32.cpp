@@ -8,11 +8,15 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <wtypes.h>
+#include <gdiplus.h>
+#include <objidl.h>
 
 #include <algorithm>
 #include <cctype>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,6 +29,7 @@ const int kToolbarH = 36;
 const int kMargin = 6;
 const UINT WM_SPARK_NAV_DONE = WM_APP + 1;
 const UINT WM_SPARK_GO = WM_APP + 2;
+const UINT WM_SPARK_IMG_DONE = WM_APP + 3;
 
 enum {
     IDC_NAV_BACK = 101,
@@ -161,6 +166,16 @@ struct BrowserState {
 
     int nav_generation = 0; // worker results older than this are discarded
     bool nav_is_new = false;
+
+    // Current page URL (after redirects), used to resolve relative image
+    // and form-action URLs.
+    std::string page_url;
+    // Decoded images by absolute URL, and URLs with a fetch in flight.
+    std::map<std::string, std::unique_ptr<Gdiplus::Bitmap>> img_cache;
+    std::set<std::string> img_fetching;
+    int img_generation = 0; // image results older than this are discarded
+    // The <input> with keyboard focus (nullptr when none).
+    std::shared_ptr<ignite::Node> focused_input;
 };
 
 const char* kStartPage = R"SPARKHTML(
@@ -256,6 +271,7 @@ void scroll_by(BrowserState* st, int delta) {
 // Renders html through the full Spark pipeline. Never throws: render
 // failures degrade to an error page so the window never vanishes.
 void render_body(BrowserState* st, const std::string& html) {
+    st->focused_input = nullptr;
     try {
         st->runtime.set_viewport_size(std::max(50.0, (double)st->page_cx),
                                       std::max(50.0, (double)st->page_cy));
@@ -322,6 +338,7 @@ void start_fetch(BrowserState* st, const std::string& url) {
 void navigate_new(BrowserState* st, const std::string& raw) {
     std::string url = normalize_url(raw);
     if (url.empty()) return;
+    st->img_generation++; // drop in-flight image fetches for the old page
     st->history.resize(st->history_pos + 1);
     st->history.push_back(url);
     st->history_pos = (int)st->history.size() - 1;
@@ -346,6 +363,7 @@ void on_nav_done(BrowserState* st, int generation, spark::FetchResult* res) {
     if (generation != st->nav_generation) return; // a newer navigation won
     if (res->ok) {
         if (!res->final_url.empty()) {
+            st->page_url = res->final_url;
             set_address_text(st, res->final_url);
             if (st->nav_is_new && st->history_pos >= 0 &&
                 st->history_pos < (int)st->history.size())
@@ -356,6 +374,134 @@ void on_nav_done(BrowserState* st, int generation, spark::FetchResult* res) {
         render_body(st, make_error_html("Couldn't load this page", res->error));
     }
     st->nav_is_new = false;
+}
+
+// ---------------------------------------------------------------- images
+
+struct ImgJob {
+    HWND hwnd;
+    std::string url;
+    int generation;
+};
+
+struct ImgResult {
+    std::string url;
+    std::string bytes;
+    bool ok = false;
+};
+
+DWORD WINAPI img_fetch_thread(LPVOID param) {
+    std::unique_ptr<ImgJob> job(static_cast<ImgJob*>(param));
+    ImgResult* res = new ImgResult();
+    res->url = job->url;
+    try {
+        spark::FetchResult fetched = spark::fetch_bytes(job->url);
+        res->ok = fetched.ok;
+        res->bytes = fetched.body;
+    } catch (...) {
+        res->ok = false;
+    }
+    if (!PostMessage(job->hwnd, WM_SPARK_IMG_DONE, (WPARAM)job->generation,
+                     (LPARAM)res))
+        delete res;
+    return 0;
+}
+
+void start_img_fetch(BrowserState* st, const std::string& abs_url) {
+    if (st->img_cache.count(abs_url) || st->img_fetching.count(abs_url)) return;
+    st->img_fetching.insert(abs_url);
+    ImgJob* job = new ImgJob{st->hwnd, abs_url, st->img_generation};
+    HANDLE h = CreateThread(nullptr, 0, img_fetch_thread, job, 0, nullptr);
+    if (h) {
+        CloseHandle(h);
+    } else {
+        delete job;
+        st->img_fetching.erase(abs_url);
+    }
+}
+
+void on_img_done(BrowserState* st, int generation, ImgResult* res) {
+    std::unique_ptr<ImgResult> hold(res);
+    if (generation != st->img_generation) return; // a newer page won
+    st->img_fetching.erase(res->url);
+    if (!res->ok || res->bytes.empty()) return;
+    // Decode on the UI thread (GDI+ objects live here).
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, res->bytes.size());
+    if (!mem) return;
+    void* p = GlobalLock(mem);
+    if (!p) {
+        GlobalFree(mem);
+        return;
+    }
+    memcpy(p, res->bytes.data(), res->bytes.size());
+    GlobalUnlock(mem);
+    IStream* stream = nullptr;
+    if (CreateStreamOnHGlobal(mem, TRUE, &stream) != S_OK) {
+        GlobalFree(mem);
+        return;
+    }
+    std::unique_ptr<Gdiplus::Bitmap> bmp(
+        Gdiplus::Bitmap::FromStream(stream));
+    stream->Release();
+    if (bmp && bmp->GetLastStatus() == Gdiplus::Ok) {
+        st->img_cache[res->url] = std::move(bmp);
+        InvalidateRect(st->hwnd, nullptr, FALSE);
+    }
+}
+
+// ---------------------------------------------------------------- forms
+
+std::string url_encode(const std::string& s) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+            c == '~') {
+            out += (char)c;
+        } else if (c == ' ') {
+            out += '+';
+        } else {
+            out += '%';
+            out += kHex[(c >> 4) & 0xF];
+            out += kHex[c & 0xF];
+        }
+    }
+    return out;
+}
+
+// Builds the GET target for a form and navigates to it. POST forms are
+// not supported yet (the fetcher is GET-only).
+void submit_form(BrowserState* st,
+                 const std::shared_ptr<ignite::Node>& element) {
+    spark::SparkRuntime::FormData fd = st->runtime.form_data(element);
+    if (!fd.has_form) return;
+    std::string method = fd.method;
+    std::transform(method.begin(), method.end(), method.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    if (method != "get" && !method.empty()) return;
+    std::string query;
+    for (auto& f : fd.fields) {
+        if (!query.empty()) query += '&';
+        query += url_encode(f.first) + "=" + url_encode(f.second);
+    }
+    std::string target;
+    if (fd.action.empty()) {
+        // No action: submit to the current page URL (path, no query).
+        target = st->page_url;
+        size_t q = target.find('?');
+        if (q != std::string::npos) target = target.substr(0, q);
+        size_t h = target.find('#');
+        if (h != std::string::npos) target = target.substr(0, h);
+    } else {
+        target = spark::resolve_url(st->page_url, fd.action);
+    }
+    if (!query.empty()) {
+        target += (target.find('?') == std::string::npos) ? "?" : "&";
+        target += query;
+    }
+    st->focused_input = nullptr;
+    navigate_new(st, target);
 }
 
 // ---------------------------------------------------------------- paint
@@ -407,6 +553,107 @@ void paint_page(BrowserState* st, HDC hdc) {
                 FrameRect(hdc, &r, br);
                 DeleteObject(br);
                 break;
+            }
+            case ignite::PaintCmdType::DrawImage: {
+                if (cmd.image_url.empty()) break;
+                std::string abs_url =
+                    spark::resolve_url(st->page_url, cmd.image_url);
+                auto it = st->img_cache.find(abs_url);
+                if (it != st->img_cache.end() && it->second) {
+                    Gdiplus::Graphics g(hdc);
+                    g.DrawImage(it->second.get(), x, y, w, h);
+                } else {
+                    start_img_fetch(st, abs_url);
+                    // Placeholder while the image loads: a light box.
+                    HBRUSH br = CreateSolidBrush(RGB(238, 238, 238));
+                    RECT r = {x, y, x + w, y + h};
+                    FillRect(hdc, &r, br);
+                    DeleteObject(br);
+                }
+                break;
+            }
+            case ignite::PaintCmdType::DrawInput: {
+                // Search box / text field: fill, border, text. Colors come
+                // from the element's style (dark pages get a dark box).
+                HBRUSH bg = CreateSolidBrush(parse_css_color(
+                    cmd.bg_color, RGB(255, 255, 255)));
+                RECT r = {x, y, x + w, y + h};
+                FillRect(hdc, &r, bg);
+                DeleteObject(bg);
+                HBRUSH br = CreateSolidBrush(RGB(180, 180, 180));
+                FrameRect(hdc, &r, br);
+                DeleteObject(br);
+                std::string shown = cmd.text;
+                COLORREF tc = parse_css_color(cmd.fg_color, RGB(0, 0, 0));
+                if (shown.empty() && !cmd.placeholder.empty()) {
+                    shown = cmd.placeholder;
+                    tc = RGB(140, 140, 140);
+                }
+                if (!shown.empty()) {
+                    SetTextColor(hdc, tc);
+                    std::wstring t = utf8_to_wide(shown);
+                    RECT tr = {x + 8, y, x + w - 8, y + h};
+                    DrawTextW(hdc, t.c_str(), (int)t.size(), &tr,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_NOPREFIX | DT_END_ELLIPSIS);
+                }
+                break;
+            }
+            case ignite::PaintCmdType::DrawButton: {
+                // Button: fill, border, centered label.
+                HBRUSH bg = CreateSolidBrush(parse_css_color(
+                    cmd.bg_color, RGB(248, 249, 250)));
+                RECT r = {x, y, x + w, y + h};
+                FillRect(hdc, &r, bg);
+                DeleteObject(bg);
+                HBRUSH br = CreateSolidBrush(RGB(200, 200, 200));
+                FrameRect(hdc, &r, br);
+                DeleteObject(br);
+                if (!cmd.text.empty()) {
+                    SetTextColor(hdc,
+                                 parse_css_color(cmd.fg_color, RGB(30, 30, 30)));
+                    std::wstring t = utf8_to_wide(cmd.text);
+                    DrawTextW(hdc, t.c_str(), (int)t.size(), &r,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE |
+                                  DT_NOPREFIX);
+                }
+                break;
+            }
+        }
+    }
+
+    // Focused text input: blue outline + caret at the end of the text.
+    if (st->focused_input) {
+        double fx, fy, fw, fh;
+        if (st->runtime.element_rect(st->focused_input, fx, fy, fw, fh)) {
+            int x = (int)fx;
+            int y = (int)fy + yoff;
+            int w = (int)fw;
+            int h = (int)fh;
+            if (w > 0 && h > 0 && y + h >= kToolbarH && y <= client.bottom) {
+                HPEN pen = CreatePen(PS_SOLID, 2, RGB(26, 115, 232));
+                HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+                HBRUSH old_br = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Rectangle(hdc, x, y, x + w, y + h);
+                SelectObject(hdc, old_br);
+                SelectObject(hdc, old_pen);
+                DeleteObject(pen);
+                // Caret after the current value.
+                std::string val;
+                if (st->focused_input->type() == ignite::NodeType::Element) {
+                    val = static_cast<ignite::ElementNode*>(st->focused_input.get())
+                              ->get_attribute("value");
+                }
+                std::wstring wv = utf8_to_wide(val);
+                SIZE sz = {0, 0};
+                GetTextExtentPoint32W(hdc, wv.c_str(), (int)wv.size(), &sz);
+                int cx = x + 8 + (int)sz.cx;
+                HPEN caret = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
+                HPEN old_caret = (HPEN)SelectObject(hdc, caret);
+                MoveToEx(hdc, cx, y + 5, nullptr);
+                LineTo(hdc, cx, y + h - 5);
+                SelectObject(hdc, old_caret);
+                DeleteObject(caret);
             }
         }
     }
@@ -576,6 +823,91 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_SPARK_IMG_DONE: {
+            if (!st) break;
+            try {
+                on_img_done(st, (int)wp, (ImgResult*)lp);
+            } catch (...) {
+                delete (ImgResult*)lp;
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (!st) break;
+            SetFocus(hwnd);
+            int cx = GET_X_LPARAM(lp), cy = GET_Y_LPARAM(lp);
+            if (cy < kToolbarH) break; // the toolbar, not the page
+            // Client coords -> layout coords (y is absolute, unscrolled).
+            double lx = (double)cx;
+            double ly = (double)(cy - kToolbarH + st->scroll_y);
+            auto hit = st->runtime.hit_test(lx, ly);
+            if (hit.found && hit.kind == "text") {
+                st->focused_input = hit.element;
+            } else if (hit.found &&
+                       (hit.kind == "submit" || hit.kind == "button")) {
+                st->focused_input = nullptr;
+                try {
+                    submit_form(st, hit.element);
+                } catch (...) {
+                }
+            } else {
+                st->focused_input = nullptr;
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_CHAR: {
+            if (!st || !st->focused_input) break;
+            if (wp < 32 || wp == 127) break; // control chars handled in WM_KEYDOWN
+            auto* el = static_cast<ignite::ElementNode*>(st->focused_input.get());
+            std::string val = el->get_attribute("value");
+            // Append the typed character (UTF-16 -> UTF-8).
+            wchar_t wc = (wchar_t)wp;
+            char utf8[4] = {0};
+            int n = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, utf8, sizeof(utf8),
+                                        nullptr, nullptr);
+            if (n > 0) val.append(utf8, n);
+            try {
+                st->runtime.set_input_value(st->focused_input, val);
+            } catch (...) {
+            }
+            update_scrollbar(st);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            if (!st) break;
+            if (wp == VK_RETURN && st->focused_input) {
+                try {
+                    submit_form(st, st->focused_input);
+                } catch (...) {
+                }
+                return 0;
+            }
+            if (wp == VK_BACK && st->focused_input) {
+                auto* el = static_cast<ignite::ElementNode*>(st->focused_input.get());
+                std::string val = el->get_attribute("value");
+                if (!val.empty()) {
+                    // Drop the last UTF-8 character.
+                    size_t cut = val.size() - 1;
+                    while (cut > 0 && (val[cut] & 0xC0) == 0x80) cut--;
+                    val.resize(cut);
+                    try {
+                        st->runtime.set_input_value(st->focused_input, val);
+                    } catch (...) {
+                    }
+                    update_scrollbar(st);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            if (wp == VK_ESCAPE && st->focused_input) {
+                st->focused_input = nullptr;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
+        }
         case WM_COMMAND: {
             if (!st) break;
             switch (LOWORD(wp)) {
@@ -605,6 +937,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int cmd_show) {
+    // GDI+ (image decoding for <img>).
+    Gdiplus::GdiplusStartupInput gdiplus_input;
+    ULONG_PTR gdiplus_token = 0;
+    Gdiplus::GdiplusStartup(&gdiplus_token, &gdiplus_input, nullptr);
+
     const wchar_t* kClass = L"SparkBrowser";
     WNDCLASSW wc = {};
     wc.lpfnWndProc = wndproc;
@@ -637,5 +974,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int cmd_show) {
         }
     }
     DestroyAcceleratorTable(hacc);
+    if (gdiplus_token) Gdiplus::GdiplusShutdown(gdiplus_token);
     return (int)msg.wParam;
 }
