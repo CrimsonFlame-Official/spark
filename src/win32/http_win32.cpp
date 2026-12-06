@@ -11,6 +11,13 @@
 namespace spark {
 namespace {
 
+// Google and other big sites gate on the User-Agent: an unknown UA gets the
+// "update your browser" page. Send a current Chrome UA (with Spark appended,
+// the way Edge/Brave do) so sites serve their real pages.
+const char* kUserAgent =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Spark/0.2.0";
+
 const DWORD kConnectTimeoutMs = 15000;
 const DWORD kReceiveTimeoutMs = 30000;
 const size_t kMaxBodyBytes = 8 * 1024 * 1024; // don't let a huge file eat RAM
@@ -39,7 +46,7 @@ FetchResult fetch_url(const std::string& url) {
     FetchResult r;
     r.final_url = url;
     try {
-        HINTERNET session = InternetOpenA("Spark/0.2.0", INTERNET_OPEN_TYPE_PRECONFIG,
+        HINTERNET session = InternetOpenA(kUserAgent, INTERNET_OPEN_TYPE_PRECONFIG,
                                           nullptr, nullptr, 0);
         if (!session) {
             r.error = "Couldn't start networking (" + last_error_text(GetLastError()) + ").";
